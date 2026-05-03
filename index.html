@@ -1,0 +1,244 @@
+import { useState, useEffect, useRef, useCallback } from "react";
+import SpinningStar from "@/components/game/SpinningStar";
+import StatsPanel from "@/components/game/StatsPanel";
+import BuildingCard from "@/components/game/BuildingCard";
+import UpgradeCard from "@/components/game/UpgradeCard";
+import MushroomBackground from "@/components/game/MushroomBackground";
+import LofiPlayer from "@/components/game/LofiPlayer";
+import {
+  BUILDINGS,
+  UPGRADES,
+  getBuildingCost,
+  getTotalCps,
+  getClickValue,
+  formatNumber,
+} from "@/lib/gameData";
+
+const SAVE_KEY = "star_clicker_save";
+
+function loadSave() {
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+export default function StarClicker() {
+  const saved = loadSave();
+
+  const [stars, setStars] = useState(saved?.stars ?? 0);
+  const [totalEarned, setTotalEarned] = useState(saved?.totalEarned ?? 0);
+  const [buildings, setBuildings] = useState(saved?.buildings ?? {});
+  const [purchasedUpgrades, setPurchasedUpgrades] = useState(saved?.purchasedUpgrades ?? []);
+
+  const starsRef = useRef(stars);
+  const totalRef = useRef(totalEarned);
+
+  useEffect(() => { starsRef.current = stars; }, [stars]);
+  useEffect(() => { totalRef.current = totalEarned; }, [totalEarned]);
+
+  const cps = getTotalCps(buildings, purchasedUpgrades);
+  const clickValue = getClickValue(purchasedUpgrades);
+
+  // Passive income tick
+  useEffect(() => {
+    if (cps === 0) return;
+    const interval = setInterval(() => {
+      const gain = cps / 20;
+      setStars(s => s + gain);
+      setTotalEarned(t => t + gain);
+    }, 50);
+    return () => clearInterval(interval);
+  }, [cps]);
+
+  // Auto-save
+  useEffect(() => {
+    const interval = setInterval(() => {
+      localStorage.setItem(SAVE_KEY, JSON.stringify({
+        stars: starsRef.current,
+        totalEarned: totalRef.current,
+        buildings,
+        purchasedUpgrades,
+      }));
+    }, 5000);
+    return () => clearInterval(interval);
+  }, [buildings, purchasedUpgrades]);
+
+  const handleClick = useCallback(() => {
+    setStars(s => s + clickValue);
+    setTotalEarned(t => t + clickValue);
+  }, [clickValue]);
+
+  const handleBuyBuilding = useCallback((id) => {
+    const building = BUILDINGS.find(b => b.id === id);
+    const owned = buildings[id] || 0;
+    const cost = getBuildingCost(building, owned);
+    setStars(s => {
+      if (s < cost) return s;
+      setBuildings(prev => ({ ...prev, [id]: (prev[id] || 0) + 1 }));
+      return s - cost;
+    });
+  }, [buildings]);
+
+  const handleBuyUpgrade = useCallback((uid) => {
+    const upgrade = UPGRADES.find(u => u.id === uid);
+    setStars(s => {
+      if (s < upgrade.cost) return s;
+      setPurchasedUpgrades(prev => [...prev, uid]);
+      return s - upgrade.cost;
+    });
+  }, []);
+
+  const handleReset = () => {
+    if (!confirm("Reset all progress?")) return;
+    localStorage.removeItem(SAVE_KEY);
+    setStars(0);
+    setTotalEarned(0);
+    setBuildings({});
+    setPurchasedUpgrades([]);
+  };
+
+  // Available upgrades (not yet purchased, meet building count requirement)
+  const availableUpgrades = UPGRADES.filter(u => {
+    if (purchasedUpgrades.includes(u.id)) return false;
+    if (u.building === "click") return true;
+    const owned = buildings[u.building] || 0;
+    return owned >= u.level;
+  });
+
+  return (
+    <div className="min-h-screen flex flex-col relative">
+      <MushroomBackground />
+      {/* Header */}
+      <header className="flex items-center justify-between px-6 py-4 border-b border-white/10 bg-black/30 backdrop-blur-sm relative z-10">
+        <div className="flex items-center gap-2">
+          <span className="text-2xl">⭐</span>
+          <span className="text-xl font-black text-white tracking-tight">Star Clicker</span>
+        </div>
+        <div className="flex items-center gap-3">
+          <LofiPlayer />
+          <button
+            onClick={handleReset}
+            className="text-xs text-white/50 hover:text-red-300 transition-colors font-semibold px-3 py-1.5 rounded-lg hover:bg-white/10"
+          >
+            Reset
+          </button>
+        </div>
+      </header>
+
+      <div className="flex flex-1 overflow-hidden relative z-10">
+        {/* Left: Star + Stats */}
+        <div className="flex flex-col items-center flex-1 overflow-y-auto py-8 px-4 gap-6">
+          <StatsPanel stars={stars} totalEarned={totalEarned} cps={cps} clickValue={clickValue} />
+
+          <SpinningStar onClick={handleClick} clickValue={clickValue} />
+
+          {/* Upgrades available */}
+          {availableUpgrades.length > 0 && (
+            <div className="w-full max-w-sm">
+              <h3 className="text-xs font-bold uppercase tracking-widest text-muted-foreground mb-2 px-1">
+                Available Upgrades
+              </h3>
+              <div className="flex flex-wrap gap-2">
+                {availableUpgrades.map(u => (
+                  <UpgradeCard
+                    key={u.id}
+                    upgrade={u}
+                    stars={stars}
+                    onBuy={handleBuyUpgrade}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* CPS Breakdown (mobile-only) */}
+          {cps > 0 && (
+            <div className="w-full max-w-sm bg-card/70 rounded-2xl border p-4 md:hidden">
+              <h3 className="text-xs font-bold uppercase tracking-widest text-muted-foreground mb-3">Income Sources</h3>
+              <div className="space-y-1.5">
+                {BUILDINGS.map(b => {
+                  const count = buildings[b.id] || 0;
+                  if (count === 0) return null;
+                  const cpsForThis = b.baseCps * count;
+                  return (
+                    <div key={b.id} className="flex items-center justify-between text-sm">
+                      <span>{b.emoji} {b.name} ×{count}</span>
+                      <span className="font-bold text-sage">{formatNumber(cpsForThis)}/s</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Right: Shop */}
+        <aside className="w-80 xl:w-96 border-l border-white/10 bg-black/30 backdrop-blur-sm overflow-y-auto flex-shrink-0 hidden md:flex flex-col">
+          <div className="px-4 py-4 border-b border-white/10 sticky top-0 bg-black/40 backdrop-blur-sm z-10">
+            <h2 className="font-black text-lg text-white">✨ Sanctuary Shop</h2>
+            <p className="text-xs text-white/50">Invest your star points</p>
+          </div>
+
+          <div className="flex-1 px-3 py-4 space-y-2">
+            {BUILDINGS.map(b => (
+              <BuildingCard
+                key={b.id}
+                building={b}
+                owned={buildings[b.id] || 0}
+                stars={stars}
+                onBuy={handleBuyBuilding}
+              />
+            ))}
+          </div>
+
+          {/* CPS breakdown */}
+          {cps > 0 && (
+            <div className="px-4 py-4 border-t border-white/10">
+              <h3 className="text-xs font-bold uppercase tracking-widest text-white/50 mb-2">Income Breakdown</h3>
+              <div className="space-y-1">
+                {BUILDINGS.map(b => {
+                  const count = buildings[b.id] || 0;
+                  if (count === 0) return null;
+                  const cpsForThis = b.baseCps * count;
+                  return (
+                    <div key={b.id} className="flex items-center justify-between text-xs">
+                      <span className="text-muted-foreground">{b.emoji} {b.name}</span>
+                      <span className="font-bold text-sage">{formatNumber(cpsForThis)}/s</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </aside>
+      </div>
+
+      {/* Mobile shop toggle */}
+      <div className="md:hidden border-t border-white/10 bg-black/40 backdrop-blur-sm relative z-10">
+        <div className="overflow-x-auto">
+          <div className="flex gap-2 p-3 min-w-max">
+            {BUILDINGS.map(b => (
+              <button
+                key={b.id}
+                onClick={() => handleBuyBuilding(b.id)}
+                disabled={stars < getBuildingCost(b, buildings[b.id] || 0)}
+                className={`flex flex-col items-center rounded-xl border-2 p-2 min-w-[72px]
+                  ${b.color}
+                  ${stars >= getBuildingCost(b, buildings[b.id] || 0) ? "opacity-100" : "opacity-40"}
+                `}
+              >
+                <span className="text-xl">{b.emoji}</span>
+                <span className="text-xs font-bold mt-0.5">{buildings[b.id] || 0}</span>
+                <span className="text-xs text-earth font-semibold">⭐{formatNumber(getBuildingCost(b, buildings[b.id] || 0))}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
